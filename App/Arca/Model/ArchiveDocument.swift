@@ -550,22 +550,30 @@ final class ArchiveDocument {
         let isDir = tree.node(path)?.isDirectory ?? false
         let name = ArchivePath.lastComponent(path)
         provider.suggestedName = name
-        let type: UTType = isDir ? .folder : (UTType(filenameExtension: (name as NSString).pathExtension) ?? .data)
+        // The file on disk is named after the first type: macOS appends that type's extension to the suggested
+        // name ("photo.jpg.jpeg"). Plain data has no extension, so the name in the archive is kept as it is.
+        // The specific type follows for drop targets that look for one.
+        var types: [UTType] = isDir ? [.folder] : [.data]
+        if !isDir, let type = UTType(filenameExtension: (name as NSString).pathExtension), type != .data {
+            types.append(type)
+        }
         let directory = sessions.directory.appendingPathComponent("drag", isDirectory: true)
-        provider.registerFileRepresentation(forTypeIdentifier: type.identifier, fileOptions: [], visibility: .all) { [weak self] completion in
-            Task { @MainActor in
-                guard let archive = self?.archive else {
-                    completion(nil, false, ArchiveError.entryNotFound(path))
-                    return
+        for type in types {
+            provider.registerFileRepresentation(forTypeIdentifier: type.identifier, fileOptions: [], visibility: .all) { [weak self] completion in
+                Task { @MainActor in
+                    guard let archive = self?.archive else {
+                        completion(nil, false, ArchiveError.entryNotFound(path))
+                        return
+                    }
+                    do {
+                        let url = try await archive.extractForEditing(path, in: directory)
+                        completion(url, false, nil)
+                    } catch {
+                        completion(nil, false, error)
+                    }
                 }
-                do {
-                    let url = try await archive.extractForEditing(path, in: directory)
-                    completion(url, false, nil)
-                } catch {
-                    completion(nil, false, error)
-                }
+                return nil
             }
-            return nil
         }
         return provider
     }
